@@ -2704,6 +2704,31 @@ SKIP_FUNC_CHECK=1 SKIP_BUILD_CHECK=1 run_hook_rc "pre-commit-gates.sh" "$(fixtur
 assert_hook_blocks "$_LAST_RC" "t-0088: the commit after a --no-commit merge goes through the commit gate"
 { _l3_git merge --abort; _l3_git branch -q -D feature/l3-merge-src; } >/dev/null 2>&1 || true
 
+# --- t-0089: other ways commits from elsewhere land on a work branch ---
+_l3_no89() { case "$_LAST_OUTPUT" in *"Decision t-0089"*) _tap_fail "$1" "t-0089 refusal fired: $_LAST_OUTPUT" ;; *) _tap_pass "$1" ;; esac; }
+{ _l3_git checkout -q -b feature/l3-other && printf 'o\n' > "$SB/other.txt" && _l3_git add other.txt \
+    && _l3_git commit -q -m other && _l3_git checkout -q feature/test; } >/dev/null 2>&1 || true
+_l3_other=$(_l3_git rev-parse feature/l3-other 2>/dev/null)
+_l3_own=$(_l3_git rev-parse HEAD 2>/dev/null)
+for _l3_cmd in "git reset --hard $_l3_other" "git checkout -B feature/test feature/l3-other" \
+               "git rebase feature/l3-other" "git pull origin feature/l3-other" "git am fix.patch" \
+               'git reset --hard $(git rev-parse feature/l3-other)' "git rebase --onto=feature/l3-other main" \
+               "git checkout feature/l3-other && git checkout -B feature/test HEAD" "git update-ref HEAD $_l3_other"; do
+  run_hook_rc "bash-guard.sh" "$(fixture_pretooluse_bash "$_l3_cmd")"
+  assert_hook_blocks "$_LAST_RC" "t-0089: on a work branch bash-guard refuses [${_l3_cmd/$_l3_other/<other commit>}]"
+done
+assert_contains "$_LAST_OUTPUT" "cherry-pick -n" "t-0089: ...pointing at merge --no-commit / cherry-pick -n"
+for _l3_cmd in "git reset --hard $_l3_own" "git reset --hard HEAD" "git reset -- README.md" \
+               "git rebase main" "git pull origin main" "git rebase --abort"; do
+  run_hook_rc "bash-guard.sh" "$(fixture_pretooluse_bash "$_l3_cmd")"
+  _l3_no89 "t-0089: no refusal for [${_l3_cmd/$_l3_own/<own commit>}]"
+done
+switch_sandbox_branch "main"
+run_hook_rc "bash-guard.sh" "$(fixture_pretooluse_bash "git rebase feature/l3-other")"
+_l3_no89 "t-0089: on main the new refusals do not apply"
+switch_sandbox_branch "feature/test"
+_l3_git branch -q -D feature/l3-other >/dev/null 2>&1 || true
+
 # ============================================================
 # L3.13 — Agent frontmatter compliance (static analysis)
 # ============================================================

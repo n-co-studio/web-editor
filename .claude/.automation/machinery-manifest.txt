@@ -349,6 +349,7 @@ docs/ai/decisions/t-0085-governance-kit.md
 docs/ai/decisions/t-0086-hook-gates-line-and-brief-contracts.md
 docs/ai/decisions/t-0087-git-invocation-matching.md
 docs/ai/decisions/t-0088-branch-names-merges-auto-mode.md
+docs/ai/decisions/t-0089-hardening-cleanup.md
 docs/ai/decisions/t-manifest.txt
 docs/ai/eval/.gitkeep
 docs/ai/eval/_nomenclature.md

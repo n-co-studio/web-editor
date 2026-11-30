@@ -54,8 +54,9 @@ woid() { sed -n 's/^  work_order_id: "\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$(efile "
 wofield() {   # wofield <wo-id> project|name|index|total
   local f="$Q/work-orders/$1.yaml"
   case "$2" in
-    project) sed -n 's/^  project: //p' "$f" ;;
-    name)    sed -n 's/^    name: //p' "$f" ;;
+    # Quoted since t-0089; bare values from older files still read.
+    project) sed -n 's/^  project: //p' "$f" | sed 's/^"\(.*\)"$/\1/' ;;
+    name)    sed -n 's/^    name: //p' "$f" | sed 's/^"\(.*\)"$/\1/' ;;
     index)   sed -n 's/^    index: //p' "$f" ;;
     total)   sed -n 's/^    total: //p' "$f" ;;
   esac
@@ -183,8 +184,14 @@ _tap_eq "$RC" "0" "the queue still lists after the apply"
 
 printf "\n# --- delete with to: none, and a project rename ---\n"
 plan 'rename_to: "Core"' 'milestones:' '  - name: "Build"' '    from: 1' '  - name: "Launch"' '    from: 3' 'moves:' '  - from: 2' '    to: none'
+# t-0089: the apply keeps each file's own mode.
+_mode() { stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1"; }
+chmod 600 "$REG"; chmod 640 "$Q/work-orders/$W2.yaml"; chmod 604 "$(efile "$E4")"
 run milestones "core app" --file "$PLAN"
 _tap_eq "$RC" "0" "a plan with a rename and a delete to none applies"
+_tap_eq "$(_mode "$REG")" "600" "t-0089: the registry keeps mode 0600"
+_tap_eq "$(_mode "$Q/work-orders/$W2.yaml")" "640" "t-0089: a work order keeps its mode"
+_tap_eq "$(_mode "$(efile "$E4")")" "604" "t-0089: an entry keeps its mode"
 _tap_eq "$(field "$E1" index)/$(field "$E1" name)/$(field "$E1" total)" "0//0" "tasks of a milestone moved to none have no milestone"
 _tap_eq "$(field "$E4" project)" "Core" "the project is renamed on entries (completed included)"
 _tap_eq "$(wofield "$W2" project)" "Core" "...and on work orders"
@@ -248,6 +255,39 @@ _tap_contains "$OUT" "there is no milestone 2" "...for the registry's reason, no
 run edit "$E3" priority 5
 _tap_eq "$RC" "1" "edit of any other field on a running entry is still refused"
 _tap_contains "$OUT" "only project and milestone" "...and says which fields can change"
+
+printf "\n# --- t-0089: work orders quote their free-text fields ---\n"
+_wo_rt() {   # writes and reads back a work order through the library itself
+  ( REPO_ROOT="$ADV_SANDBOX"
+    source "$ADV_SANDBOX/.claude/hooks/_analytics-helper.sh" >/dev/null 2>&1
+    source "$ADV_SANDBOX/.claude/.automation/lib/queue-manager.sh" >/dev/null 2>&1
+    source "$ADV_SANDBOX/.claude/.automation/lib/work-order-manager.sh" >/dev/null 2>&1
+    set +e
+    _WO_ID=wo-rt _WO_TYPE=group _WO_LABEL="$1" _WO_ENTRY_IDS="" _WO_STATUS=active
+    _WO_CREATED_AT=t _WO_UPDATED_AT=t _WO_COMPLETED_AT="" _WO_FAILURE_ENTRY_ID=""
+    _WO_PROJECT="$2" _WO_MILESTONE_NAME="$3" _WO_MILESTONE_INDEX=1 _WO_MILESTONE_TOTAL=2
+    _write_work_order "$ADV_SANDBOX/wo-rt.yaml"
+    _WO_LABEL="" _WO_PROJECT="" _WO_MILESTONE_NAME=""
+    _load_work_order "$ADV_SANDBOX/wo-rt.yaml"
+    printf '%s|%s|%s' "$_WO_LABEL" "$_WO_PROJECT" "$_WO_MILESTONE_NAME" )
+}
+_tap_eq "$(_wo_rt 'a: b' 'P "q" \x' '# not a comment')" 'a: b|P "q" \x|# not a comment' \
+  "t-0089: a colon, quotes, a backslash and a leading # round-trip exactly"
+_tap_contains "$(cat "$ADV_SANDBOX/wo-rt.yaml")" '  project: "P \"q\" \\x"' "t-0089: ...and are written quoted"
+printf 'work_order:\n  id: wo-old\n  type: group\n  label: Old label\n  entry_ids: []\n  status: active\n  project: Core\n  milestone:\n    name: Build\n    index: 1\n    total: 2\n' \
+  > "$ADV_SANDBOX/wo-old.yaml"
+_wo_old() { ( REPO_ROOT="$ADV_SANDBOX"
+    source "$ADV_SANDBOX/.claude/hooks/_analytics-helper.sh" >/dev/null 2>&1
+    source "$ADV_SANDBOX/.claude/.automation/lib/queue-manager.sh" >/dev/null 2>&1
+    source "$ADV_SANDBOX/.claude/.automation/lib/work-order-manager.sh" >/dev/null 2>&1
+    set +e; _load_work_order "$ADV_SANDBOX/wo-old.yaml"; printf '%s|%s|%s' "$_WO_LABEL" "$_WO_PROJECT" "$_WO_MILESTONE_NAME" ); }
+_tap_eq "$(_wo_old)" "Old label|Core|Build" "t-0089: an older unquoted work order still loads"
+_wo_nl() { ( REPO_ROOT="$ADV_SANDBOX"
+    source "$ADV_SANDBOX/.claude/hooks/_analytics-helper.sh" >/dev/null 2>&1
+    source "$ADV_SANDBOX/.claude/.automation/lib/queue-manager.sh" >/dev/null 2>&1
+    source "$ADV_SANDBOX/.claude/.automation/lib/work-order-manager.sh" >/dev/null 2>&1
+    set +e; wo_edit "$W2" project $'two\nlines' 2>&1; echo "rc=$?" ); }
+_tap_contains "$(_wo_nl)" "must be one line" "t-0089: wo_edit itself refuses a value with a newline"
 
 printf "\n# === Summary ===\n"
 printf "1..%d\n" "$_TAP_NUM"

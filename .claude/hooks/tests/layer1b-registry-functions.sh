@@ -174,6 +174,73 @@ check_session_overlap 2>/dev/null || rc=$?
 assert_ok "$rc" "check_session_overlap returns 0 after cleaning dead-PID overlap"
 assert_file_not_exists "$SESSIONS_DIR/overlap-dead.yaml" "check_session_overlap removes dead-PID overlap file"
 
+tap_section "L1b.11: a reused PID does not keep an orphan alive (t-0089)"
+# ps is refused inside the Bash sandbox these suites run in, so the start-time
+# reader is stubbed: every pid "started" at START-<pid>. What is tested is the
+# decision logic; the real ps call runs in the (unsandboxed) hooks.
+_pid_start_time() { case "${1:-}" in ''|*[!0-9]*) return 0 ;; esac; printf 'START-%s' "$1"; }
+# $$ is alive, but the record says it started at a different time: the pid now
+# belongs to another process, so the record is an orphan.
+create_fake_session "overlap-reused" "standard" "$TEST_BRANCH" "$$"
+printf 'pid_start: Mon Jan  1 00:00:00 2001\n' >> "$SESSIONS_DIR/overlap-reused.yaml"
+_SESSION_OVERLAP_CHECKED=false
+rc=0
+check_session_overlap 2>/dev/null || rc=$?
+assert_ok "$rc" "t-0089: a live pid with a different start time does not block"
+assert_file_not_exists "$SESSIONS_DIR/overlap-reused.yaml" "t-0089: ...and its record is cleaned up"
+# The same pid with its real start time is a live session and still blocks.
+create_fake_session "overlap-ours" "standard" "$TEST_BRANCH" "$$"
+printf 'pid_start: %s\n' "$(_pid_start_time $$)" >> "$SESSIONS_DIR/overlap-ours.yaml"
+_SESSION_OVERLAP_CHECKED=false
+rc=0
+check_session_overlap 2>/dev/null || rc=$?
+assert_fail "$rc" "t-0089: a live pid with its recorded start time still blocks"
+rm -f "$SESSIONS_DIR/overlap-ours.yaml"
+# No pid_start (a record from before t-0089): plain kill -0, as before.
+create_fake_session "overlap-legacy" "standard" "$TEST_BRANCH" "$$"
+_SESSION_OVERLAP_CHECKED=false
+rc=0
+check_session_overlap 2>/dev/null || rc=$?
+assert_fail "$rc" "t-0089: a record with no start time keeps the kill -0 behaviour"
+rm -f "$SESSIONS_DIR/overlap-legacy.yaml"
+# register_session records the start time; sweep reaps a reused-pid record.
+rm -f "$SESSIONS_DIR/${SID}.yaml"
+register_session "standard"
+assert_contains "$(cat "$SESSIONS_DIR/${SID}.yaml")" "pid_start: " "t-0089: register_session records pid_start"
+create_fake_session "sweep-reused" "standard" "other-branch" "$$"
+printf 'pid_start: Mon Jan  1 00:00:00 2001\n' >> "$SESSIONS_DIR/sweep-reused.yaml"
+sweep_stale_sessions >/dev/null 2>&1 || true
+assert_file_not_exists "$SESSIONS_DIR/sweep-reused.yaml" "t-0089: sweep_stale_sessions reaps a reused-pid record"
+assert_file_exists "$SESSIONS_DIR/${SID}.yaml" "t-0089: ...and keeps this live session's own record"
+# A record registered where ps was refused gets its start time from the first
+# overlap check that can read it.
+grep -v '^pid_start:' "$SESSIONS_DIR/${SID}.yaml" > "$SESSIONS_DIR/${SID}.tmp" && mv "$SESSIONS_DIR/${SID}.tmp" "$SESSIONS_DIR/${SID}.yaml"
+_SESSION_OVERLAP_CHECKED=false
+check_session_overlap >/dev/null 2>&1 || true
+assert_contains "$(cat "$SESSIONS_DIR/${SID}.yaml")" "pid_start: START-" "t-0089: the overlap check fills in this session's missing start time"
+_SESSION_OVERLAP_CHECKED=false
+check_session_overlap >/dev/null 2>&1 || true
+assert_eq "$(grep -c '^pid_start:' "$SESSIONS_DIR/${SID}.yaml")" "1" "t-0089: ...once, by appending (a second check adds nothing)"
+# Where ps cannot be read, register_session writes no pid_start line at all.
+_pid_start_time() { return 0; }
+rm -f "$SESSIONS_DIR/${SID}.yaml"
+register_session "standard"
+assert_eq "$(grep -c '^pid_start:' "$SESSIONS_DIR/${SID}.yaml")" "0" "t-0089: no start time readable: register_session writes no pid_start line"
+# Epoch start times allow a few seconds' drift (Linux lstart moves after NTP).
+_pid_start_time() { printf '1000000'; }
+_pid_still_ours "$$" "1000006"; assert_ok "$?" "t-0089: a start time within the slack is the same process"
+rc=0; _pid_still_ours "$$" "1000500" || rc=$?
+assert_fail "$rc" "t-0089: a start time far off is another process (pid reused)"
+# When the start time cannot be read now, the live pid keeps the record.
+_pid_start_time() { return 0; }
+create_fake_session "overlap-unreadable" "standard" "$TEST_BRANCH" "$$"
+printf 'pid_start: Mon Jan  1 00:00:00 2001\n' >> "$SESSIONS_DIR/overlap-unreadable.yaml"
+_SESSION_OVERLAP_CHECKED=false
+rc=0
+check_session_overlap 2>/dev/null || rc=$?
+assert_fail "$rc" "t-0089: a start time that cannot be read now keeps kill -0's answer (no eviction)"
+rm -f "$SESSIONS_DIR/overlap-unreadable.yaml"
+
 # ============================================================
 # Summary
 # ============================================================

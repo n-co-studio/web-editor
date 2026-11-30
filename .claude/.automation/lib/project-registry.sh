@@ -173,10 +173,19 @@ _project_registry_ms_name() {
 # Write the loaded state back, atomically. An optional path writes there instead
 # (milestone-plan.sh stages the registry before moving it into place).
 _project_registry_write() {
-  local f tmp i j start
+  local f tmp i j start mode
   f="${1:-$(project_registry_file)}"
+  # A symlinked registry would be replaced by a regular file here, its target
+  # left stale (Decision t-0089). Refuse it rather than write the wrong file.
+  if [ -L "$f" ]; then
+    echo "ERROR: $f is a symlink; the registry is written in place only as a regular file (Decision t-0089)" >&2
+    return 1
+  fi
   mkdir -p "$(dirname "$f")" || return 1
-  tmp="$f.tmp.$$"
+  # An unpredictable name in the same directory, so the move stays atomic and
+  # nothing planted at a guessable name is written through.
+  tmp=$(mktemp "$f.XXXXXX") || return 1
+  mode=$(_pr_file_mode "$f")
   {
     printf '# Project registry — schema .claude/.automation/schemas/project-registry.yaml (Decision t-0079)\n'
     printf 'schema_version: "%s"\n' "$PROJECT_REGISTRY_SCHEMA_VERSION"
@@ -202,7 +211,23 @@ _project_registry_write() {
       i=$((i + 1))
     done
   } > "$tmp" || { rm -f "$tmp"; return 1; }
+  # mktemp creates 0600; keep the file's own mode, or for a new file the mode
+  # a plain write would have given it.
+  [ -n "$mode" ] || mode=$(printf '%o' $(( 0666 & ~0$(umask) )))
+  chmod "$mode" "$tmp" 2>/dev/null || true
   mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+}
+
+# The permission bits of an existing file, in octal (BSD or GNU stat), or
+# nothing. Writers that replace a file by rename use it to keep the mode.
+_pr_file_mode() {
+  local m
+  [ -e "${1:-}" ] || return 0
+  # GNU first: GNU stat reads -f as "filesystem" and prints to stdout even as
+  # it fails, while BSD stat rejects -c with nothing on stdout.
+  m=$(stat -c '%a' "$1" 2>/dev/null) || m=$(stat -f '%Lp' "$1" 2>/dev/null) || m=""
+  case "$m" in ''|*[!0-7]*) m="" ;; esac
+  printf '%s' "$m"
 }
 
 # Add a project with the given milestone names. Caller holds the queue lock.

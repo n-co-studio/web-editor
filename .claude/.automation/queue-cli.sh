@@ -1024,8 +1024,12 @@ case "$SUBCOMMAND" in
               queue_edit "$EDIT_ID" "$_e_f" "$_e_v" || { release_queue_lock; exit 1; }
             fi
           done
-          if [ "$_REG_AUTOADD" = true ]; then
-            project_registry_autoadd "$_REG_PROJECT" || true
+          # Every check the field writes make (one line, integers, the registry
+          # tuple, entry state) has passed above, so the loop only fails on an
+          # I/O error. A failed auto-add is said, not swallowed (t-0089): the
+          # entry carries a project the registry does not list.
+          if [ "$_REG_AUTOADD" = true ] && ! project_registry_autoadd "$_REG_PROJECT"; then
+            echo "WARNING: $EDIT_ID now names project '$_REG_PROJECT', but adding it to the project registry failed; run: queue-cli.sh projects add \"$_REG_PROJECT\"" >&2
           fi
           case "$EDIT_FIELD" in
             project)         EDIT_VALUE="$_REG_PROJECT" ;;

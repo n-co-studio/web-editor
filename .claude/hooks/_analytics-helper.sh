@@ -445,7 +445,8 @@ _session_is_live() {
     case "$_sl_pid" in
       ''|*[!0-9]*) continue ;;
     esac
-    kill -0 "$_sl_pid" 2>/dev/null || continue
+    # Legacy sidecars carry no start time, so this is kill -0 (t-0089 helper).
+    _pid_still_ours "$_sl_pid" "" || continue
     local _sl_content
     _sl_content=$(cat "$_sl_sc" 2>/dev/null)
     [ "$(_safe_sid "$_sl_content")" = "$sid" ] && return 0
@@ -974,6 +975,61 @@ _registry_record_path() {
 # Called at session init (from init_phase in _phase-helper.sh).
 # Checks for same-branch overlap and emits an advisory warning.
 # Fail-silent: registry failures never block session start.
+# --- PID liveness that a reused PID cannot fool (Decision t-0089) ---
+# kill -0 says only that SOME process has the number. A session that ends
+# without SessionEnd keeps its registry record, and once the OS hands its pid
+# to another process, every kill -0 check reads the record as live: the
+# overlap check then blocks the next session on that branch outright.
+# register_session records the process start time; a record is live only
+# while its pid runs AND started at that time. A record with no start time
+# (written before t-0089) keeps the plain kill -0 test.
+# The start time is epoch seconds, now minus the elapsed time ps reports as
+# [[dd-]hh:]mm:ss (etime, on both BSD and procps ps). Linux derives lstart from
+# boot time and it can shift after an NTP step or a suspend, so the comparison
+# allows a few seconds either way; a reused pid started far later.
+_PID_START_SLACK=10
+_pid_start_time() {   # <pid> — start time in epoch seconds, or nothing
+  local e d=0 h=0 m=0 s=0 a b c rest
+  case "${1:-}" in ''|*[!0-9]*) return 0 ;; esac
+  e=$(ps -o etime= -p "$1" 2>/dev/null) || return 0
+  e="${e#"${e%%[! ]*}"}"; e="${e%"${e##*[! ]}"}"
+  case "$e" in ''|*[!0-9:-]*) return 0 ;; esac
+  rest="$e"
+  case "$rest" in *-*) d="${rest%%-*}"; rest="${rest#*-}" ;; esac
+  a="${rest%%:*}"; rest="${rest#*:}"
+  case "$rest" in
+    *:*) b="${rest%%:*}"; c="${rest#*:}"; h="$a"; m="$b"; s="$c" ;;
+    *)   m="$a"; s="$rest" ;;
+  esac
+  # Every field must be digits; anything else is not a time this can trust.
+  case "${d:-0}${h:-0}${m:-0}${s:-0}" in *[!0-9]*) return 0 ;; esac
+  printf '%s' "$(( $(date +%s) - (10#${d:-0} * 86400 + 10#${h:-0} * 3600 + 10#${m:-0} * 60 + 10#${s:-0}) ))"
+}
+_pid_still_ours() {   # <pid> <recorded start time, may be empty>
+  local pid="${1:-}" want="${2:-}" now diff
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  [ -n "$want" ] || return 0
+  # A start time that cannot be read now (no ps, or ps refused) proves
+  # nothing: stay with kill -0's answer rather than evict a live session.
+  now=$(_pid_start_time "$pid")
+  [ -n "$now" ] || return 0
+  case "$now$want" in
+    *[!0-9]*) [ "$now" = "$want" ]; return ;;   # not epoch seconds: compare as text
+  esac
+  diff=$(( now - want )); [ "$diff" -ge 0 ] || diff=$(( -diff ))
+  [ "$diff" -le "$_PID_START_SLACK" ]
+}
+# The pid and recorded start time of a registry record, as "pid|start".
+_record_pid_start() {
+  local p s
+  # First line only: two hooks of one session can both append pid_start, and a
+  # two-line value would never match, reading a live record as dead (t-0089).
+  p=$(grep -m1 '^pid: ' "$1" 2>/dev/null | sed 's/^pid: *//')
+  s=$(grep -m1 '^pid_start: ' "$1" 2>/dev/null | sed 's/^pid_start: *//')
+  printf '%s|%s' "$p" "$s"
+}
+
 register_session() {
   local rec
   rec="$(_registry_record_path)"
@@ -1013,6 +1069,11 @@ register_session() {
   {
     printf 'session_id: %s\nsession_type: %s\nbranch: %s\npid: %s\nstarted_at: %s\n' \
       "$sid" "$stype" "$branch" "$pid" "$started_at"
+    # Only when it can be read (ps is refused inside the Bash sandbox); the
+    # overlap check appends it later otherwise (t-0089).
+    local _rs_start
+    _rs_start=$(_pid_start_time "$pid")
+    if [ -n "$_rs_start" ]; then printf 'pid_start: %s\n' "$_rs_start"; fi
     if is_full_worktree_session; then
       printf 'worktree_path: %s\n' "$PWD"
     fi
@@ -1281,11 +1342,13 @@ sweep_stale_sessions() {
       continue
     fi
 
-    local file_pid
-    file_pid=$(grep '^pid: ' "$stale_file" 2>/dev/null | sed 's/^pid: *//')
+    local file_pid file_start _sw_ps
+    _sw_ps=$(_record_pid_start "$stale_file")
+    file_pid="${_sw_ps%%|*}" file_start="${_sw_ps#*|}"
 
-    # PID check: if process is dead, remove stale entry
-    if [ -n "$file_pid" ] && ! kill -0 "$file_pid" 2>/dev/null; then
+    # PID check: if process is dead (or the pid now belongs to another
+    # process, t-0089), remove stale entry
+    if [ -n "$file_pid" ] && ! _pid_still_ours "$file_pid" "$file_start"; then
       # Dead registry pid — but confirm the session is truly gone before
       # evicting. Since t-0065 the registry pid is CLAUDE_PID, the claude
       # process itself; a session registered before that may hold a short-lived
@@ -1325,12 +1388,10 @@ sweep_stale_sessions() {
         # recorded verdict, after which write-guard refused all of its edits.
         # Observed 2026-10-21 against a ~16h interactive session.
         #
-        # Residual: `kill -0` cannot see pid REUSE, so a dead session whose pid
-        # was recycled keeps its entry. Since Decision t-0065 the registry pid
-        # is the claude process itself (CLAUDE_PID), long-lived and rarely
-        # recycled while its entry stands. An entry that outlives its process is
-        # a smaller problem than a live session losing its state.
-        if [ -n "$file_pid" ] && kill -0 "$file_pid" 2>/dev/null; then
+        # PID reuse is caught by the recorded start time (t-0089); a record
+        # from before it falls back to kill -0. An entry that outlives its
+        # process is a smaller problem than a live session losing its state.
+        if [ -n "$file_pid" ] && _pid_still_ours "$file_pid" "$file_start"; then
           echo "WARNING: Session $_sw_sid is over 24h old but its process ($file_pid) is still alive — leaving its registry entry and state intact." >&2
         else
           rm -f "$stale_file" 2>/dev/null || true
@@ -1375,7 +1436,7 @@ sweep_stale_sessions() {
         # state directory with it (see the 24h arm above for why) and so breaks
         # the very session the escalation is reporting. A TTL overrun is a
         # signal, not a licence to evict.
-        if [ -n "$file_pid" ] && kill -0 "$file_pid" 2>/dev/null; then
+        if [ -n "$file_pid" ] && _pid_still_ours "$file_pid" "$file_start"; then
           echo "WARNING: Session $_ttl_sid is over TTL but still alive ($file_pid) — escalation written, registry entry and state left intact." >&2
           # Mark the entry so the next sweep does not escalate it again. Append
           # rather than rewrite: this file belongs to a LIVE session and a
@@ -1501,10 +1562,11 @@ is_session_active() {
     other_branch=$(grep '^branch: ' "$check_file" 2>/dev/null | sed 's/^branch: *//')
     [ "$other_branch" = "$target_branch" ] || continue
 
-    # Same branch — check PID liveness
-    local other_pid
-    other_pid=$(grep '^pid: ' "$check_file" 2>/dev/null | sed 's/^pid: *//')
-    if [ -n "$other_pid" ] && ! kill -0 "$other_pid" 2>/dev/null; then
+    # Same branch — check PID liveness (start time guards against reuse, t-0089)
+    local other_pid other_ps
+    other_ps=$(_record_pid_start "$check_file")
+    other_pid="${other_ps%%|*}"
+    if [ -n "$other_pid" ] && ! _pid_still_ours "$other_pid" "${other_ps#*|}"; then
       # Dead PID — clean up opportunistically
       rm -f "$check_file" 2>/dev/null || true
       continue
@@ -1556,6 +1618,20 @@ check_session_overlap() {
 
   local safe_sid check_file
   safe_sid=$(_safe_sid "$sid")
+  # t-0089: register_session runs from init_phase, often inside the Bash
+  # sandbox, where ps is refused and no start time is recorded. Hooks are not
+  # sandboxed, so this session's own record gets its start time the first
+  # time a hook runs this check.
+  # Appended, never rewritten: the record belongs to a live session and its
+  # other writers (control fields) must not race a rewrite.
+  local own_rec="$sessions_dir/${safe_sid}.yaml" own_ps own_start
+  if [ -f "$own_rec" ] && ! grep -q '^pid_start:' "$own_rec" 2>/dev/null; then
+    own_ps=$(_record_pid_start "$own_rec")
+    own_start=$(_pid_start_time "${own_ps%%|*}")
+    if [ -n "$own_start" ]; then
+      printf 'pid_start: %s\n' "$own_start" >> "$own_rec" 2>/dev/null || true
+    fi
+  fi
   for check_file in "$sessions_dir"/*.yaml; do
     [ -f "$check_file" ] || continue
     local other_sid
@@ -1567,10 +1643,12 @@ check_session_overlap() {
     other_branch=$(grep '^branch: ' "$check_file" 2>/dev/null | sed 's/^branch: *//')
     [ "$other_branch" = "$branch" ] || continue
 
-    # Same branch — check if the other session is still alive
-    local other_pid
-    other_pid=$(grep '^pid: ' "$check_file" 2>/dev/null | sed 's/^pid: *//')
-    if [ -n "$other_pid" ] && ! kill -0 "$other_pid" 2>/dev/null; then
+    # Same branch — check if the other session is still alive. A pid now held
+    # by another process is not (t-0089): that orphan used to block every write.
+    local other_pid other_ps
+    other_ps=$(_record_pid_start "$check_file")
+    other_pid="${other_ps%%|*}"
+    if [ -n "$other_pid" ] && ! _pid_still_ours "$other_pid" "${other_ps#*|}"; then
       # Stale entry — clean up opportunistically
       rm -f "$check_file" 2>/dev/null || true
       continue

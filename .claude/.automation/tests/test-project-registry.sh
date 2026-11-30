@@ -197,6 +197,42 @@ run add --brief "$(nb)" --project "Gap"
 _tap_eq "$RC" "1" "a gap in milestone indexes refuses the add"
 _tap_eq "$(pending)" "$n0" "...and no refused add enqueued anything"
 
+printf "\n# --- t-0089: how the registry is written ---\n"
+rm -f "$REG"
+run projects add "Hardening" --milestone "One"
+_tap_eq "$RC" "0" "t-0089: setup: a project is added"
+_tap_contains "$OUT" "Added project" "t-0089: setup: ...and said so"
+# A file planted at the old predictable temp name is not written through.
+_t89_bait="$ADV_SANDBOX/bait.txt"; printf 'untouched\n' > "$_t89_bait"
+_t89_ls_before=$(ls "$ADV_SANDBOX/docs/ai")
+run projects add "Hardening2"
+_tap_eq "$(cat "$_t89_bait")" "untouched" "t-0089: the rewrite writes nothing outside its own temp file"
+_tap_eq "$(ls "$ADV_SANDBOX/docs/ai")" "$_t89_ls_before" "t-0089: no temp file is left beside the registry"
+_tap_eq "$(grep -c 'tmp.\$\$' "$ADV_SANDBOX/.claude/.automation/lib/project-registry.sh")" "0" "t-0089: the predictable \$f.tmp.\$\$ name is gone"
+chmod 600 "$REG"
+run projects add "Hardening3"
+_t89_mode=$(stat -f '%Lp' "$REG" 2>/dev/null || stat -c '%a' "$REG")
+_tap_eq "$_t89_mode" "600" "t-0089: a rewrite keeps the registry's mode (0600)"
+cp "$REG" "$ADV_SANDBOX/real-registry.yaml"; rm -f "$REG"; ln -s "$ADV_SANDBOX/real-registry.yaml" "$REG"
+_t89_before=$(cat "$ADV_SANDBOX/real-registry.yaml")
+run projects add "ViaLink"
+_tap_eq "$RC" "1" "t-0089: a symlinked registry is refused on write"
+_tap_contains "$OUT" "is a symlink" "...saying why"
+if [ -L "$REG" ] && [ "$(cat "$ADV_SANDBOX/real-registry.yaml")" = "$_t89_before" ]; then
+  _tap_pass "...and the link and its target are unchanged"
+else
+  _tap_fail "...and the link and its target are unchanged"
+fi
+run projects list
+_tap_contains "$OUT" "Hardening" "t-0089: a symlinked registry is still read"
+rm -f "$REG"; cp "$ADV_SANDBOX/real-registry.yaml" "$REG"
+# A multi-field edit whose later value is invalid changes nothing.
+run add --brief "$(nb)" --project "Hardening" --milestone-name "One"
+_t89_id=$ID; _t89_f=$(ls "$Q"/*/"$_t89_id".yaml | head -1); _t89_sum=$(cksum < "$_t89_f")
+run edit "$_t89_id" milestone.index x7
+_tap_eq "$RC" "1" "t-0089: an edit with an invalid value is refused"
+_tap_eq "$(cksum < "$_t89_f")" "$_t89_sum" "...and the entry is exactly as before"
+
 printf "\n1..%d\n# passed %d, failed %d\n" "$_TAP_NUM" "$_TAP_PASS" "$_TAP_FAIL"
 if [ "$_TAP_FAIL" -gt 0 ]; then printf "\n# Failures:\n%b" "$_TAP_FAILURES"; exit 1; fi
 exit 0

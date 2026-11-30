@@ -91,6 +91,10 @@ _load_work_order() {
       "  milestone:")      _in_milestone=true ;;
     esac
   done < "$wo_file"
+  # Quoted since t-0089; older files hold the bare value, which passes through.
+  _WO_LABEL=$(_strip_quotes "$_WO_LABEL")
+  _WO_PROJECT=$(_strip_quotes "$_WO_PROJECT")
+  _WO_MILESTONE_NAME=$(_strip_quotes "$_WO_MILESTONE_NAME")
 }
 
 # --- Write work order YAML from _WO_* variables (atomic) ---
@@ -99,12 +103,19 @@ _load_work_order() {
 _write_work_order() {
   local wo_file="$1"
   local tmp_file="${wo_file}.tmp"
+  # A carriage return would end a line for other YAML readers (t-0089).
+  _WO_LABEL="${_WO_LABEL//$'\r'/}"
+  _WO_PROJECT="${_WO_PROJECT//$'\r'/}"
+  _WO_MILESTONE_NAME="${_WO_MILESTONE_NAME//$'\r'/}"
 
   {
     printf 'work_order:\n'
     printf '  id: %s\n' "$_WO_ID"
     printf '  type: %s\n' "$_WO_TYPE"
-    printf '  label: %s\n' "$_WO_LABEL"
+    # Free-text fields are quoted, as queue entries are (Decision t-0089): an
+    # unquoted ': ' or leading '#' in a project or milestone name was read back
+    # wrong by any YAML reader. _load_work_order unquotes them.
+    printf '  label: "%s"\n' "$(_yaml_escape_scalar "$_WO_LABEL")"
     if [ -z "$_WO_ENTRY_IDS" ]; then
       printf '  entry_ids: []\n'
     else
@@ -123,9 +134,9 @@ _write_work_order() {
     printf '  updated_at: %s\n' "$_WO_UPDATED_AT"
     printf '  completed_at: %s\n' "$_WO_COMPLETED_AT"
     printf '  failure_entry_id: %s\n' "$_WO_FAILURE_ENTRY_ID"
-    printf '  project: %s\n' "${_WO_PROJECT:-}"
+    printf '  project: "%s"\n' "$(_yaml_escape_scalar "${_WO_PROJECT:-}")"
     printf '  milestone:\n'
-    printf '    name: %s\n' "${_WO_MILESTONE_NAME:-}"
+    printf '    name: "%s"\n' "$(_yaml_escape_scalar "${_WO_MILESTONE_NAME:-}")"
     printf '    index: %s\n' "${_WO_MILESTONE_INDEX:-0}"
     printf '    total: %s\n' "${_WO_MILESTONE_TOTAL:-0}"
   } > "$tmp_file"
@@ -271,6 +282,12 @@ wo_edit() {
   local field="$2"
   local value="$3"
   local wo_file="$(_wo_dir)/${wo_id}.yaml"
+
+  # One line only: the writer quotes values, but a newline would still end the
+  # scalar early. The CLI checks this too; wo_edit no longer relies on it (t-0089).
+  case "$value" in
+    *$'\n'*|*$'\r'*) echo "ERROR: $field must be one line" >&2; return 1 ;;
+  esac
 
   _load_work_order "$wo_file" || {
     echo "ERROR: Work order $wo_id not found" >&2

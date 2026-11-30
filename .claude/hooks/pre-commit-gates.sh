@@ -502,16 +502,36 @@ _close_commit_compiled() {
 # pass (never a modification inside a compiled spec version), and a spec
 # session's draft deletions. A listing that fails counts as out of scope
 # (fail-closed).
+#
+# The listing is --raw, so each change carries its new file mode (t-0089): a
+# findings file must be a plain 100644 file, not a symlink or an executable.
 _close_commit_scan() {  # <label> [git diff args...]
-  local label="$1" tmp st p
+  local label="$1" tmp meta st p nm ver
   shift
   tmp=$(mktemp "${TMPDIR:-/tmp}/close-scope-XXXXXX") || { bad="${bad:+$bad, }($label: cannot list)"; return 0; }
-  if ! git diff "$@" --no-renames --name-status -z > "$tmp" 2>/dev/null; then
+  if ! git diff "$@" --no-renames --raw -z > "$tmp" 2>/dev/null; then
     bad="${bad:+$bad, }($label: git diff failed)"
   else
-    while IFS= read -r -d '' st && IFS= read -r -d '' p; do
+    # Each record: ":<old mode> <new mode> <old sha> <new sha> <status>" NUL <path> NUL
+    while IFS= read -r -d '' meta && IFS= read -r -d '' p; do
+      st="${meta##* }"
+      nm="${meta#* }"; nm="${nm%% *}"
+      if _close_commit_review_findings "$p" && { [ "$st" = A ] || [ "$st" = M ]; } && [ "$nm" != 100644 ]; then
+        bad="${bad:+$bad, }$label $st $p (a findings file must be a plain non-executable file, mode $nm, t-0089)"
+        continue
+      fi
       case "$st" in
-        A) _close_commit_allowed "$p" && continue ;;
+        A)
+          # A new file inside a version that already exists changes that
+          # version just as an edit would (t-0089). A new version is compile's.
+          if _close_commit_compiled "$p"; then
+            ver="${p#docs/spec/compiled/}"; ver="${ver%%/*}"
+            if [ "$ver" != "${p#docs/spec/compiled/}" ] && git cat-file -e "HEAD:docs/spec/compiled/$ver" 2>/dev/null; then
+              bad="${bad:+$bad, }$label $st $p (compiled version $ver already exists; versions never change, t-0083/t-0089)"
+              continue
+            fi
+          fi
+          _close_commit_allowed "$p" && continue ;;
         M)
           if _close_commit_compiled "$p"; then
             bad="${bad:+$bad, }$label $st $p (compiled versions never change, t-0083)"

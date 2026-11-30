@@ -667,6 +667,22 @@ expect_exit 0 "$(_rf_scope_block)" "...blocked by the close-commit scope"
 rc=$(_rf_close_case "docs/spec/compiled/v1/product.md" 'product')
 expect_exit 2 "$rc" "an advisory session still cannot commit a compiled spec"
 expect_exit 0 "$(_rf_scope_block)" "...blocked by the close-commit scope"
+# t-0089: the findings file must be a plain, non-executable file.
+_rf_close_case "docs/spec/review-findings/v1.yaml" 'findings: []' >/dev/null
+( cd "$SB" && chmod +x docs/spec/review-findings/v1.yaml && git add docs/spec/review-findings/v1.yaml )
+rc=$(run_gate "pre-commit-gates.sh" "git commit -m advisory-close")
+expect_exit 2 "$rc" "an executable findings file is out of close-commit scope (t-0089)"
+grep -q "mode 100755" "$SB/.last-gate-output" && _rf_why=0 || _rf_why=1
+expect_exit 0 "$_rf_why" "...blocked for its mode (t-0089)"
+reset_worktree; clear_state; write_phase_state "governance" "advisory-init"
+_rf_active=$(jq -r '.active // ""' "$SB/docs/spec/compiled/manifest.json" 2>/dev/null || true)
+stage "docs/ai/governance/advisory-reviewed" "$(printf 'spec_version: %s\nfindings: []\nstatus: complete' "${_rf_active:-null}")"
+( cd "$SB" && mkdir -p docs/spec/review-findings && ln -sf ../../../README.md docs/spec/review-findings/v1.yaml \
+    && git add docs/spec/review-findings/v1.yaml ) 2>/dev/null
+rc=$(run_gate "pre-commit-gates.sh" "git commit -m advisory-close")
+expect_exit 2 "$rc" "a symlinked findings file is out of close-commit scope (t-0089)"
+grep -q "plain non-executable file" "$SB/.last-gate-output" && _rf_why=0 || _rf_why=1
+expect_exit 0 "$_rf_why" "...and the block says it must be a plain file (t-0089)"
 reset_worktree; clear_state
 
 printf '\n## governance-close scope: a spec session compiles its draft (t-0083)\n'
@@ -708,6 +724,13 @@ stage "docs/spec/compiled/manifest.json" "$(cat "$SB/docs/spec/compiled/manifest
 "
 rc=$(run_gate "pre-commit-gates.sh" "git commit -m spec-close")
 expect_exit 0 "$rc" "...while it may modify manifest.json"
+# t-0089: a NEW file inside the existing v8 changes that version too.
+_sc_close_case
+stage "docs/spec/compiled/v8/extra.md" "slipped into v8"
+rc=$(run_gate "pre-commit-gates.sh" "git commit -m spec-close")
+expect_exit 2 "$rc" "a spec-fresh close commit cannot add a file to an existing compiled version (t-0089)"
+grep -q "compiled version v8 already exists" "$SB/.last-gate-output" && _sc_why=0 || _sc_why=1
+expect_exit 0 "$_sc_why" "...and the block names the version (t-0089)"
 reset_worktree; clear_state
 
 printf '\n## pre-push-gates.sh\n'
@@ -737,6 +760,13 @@ if grep -q "NEXT: use feature/probe" "$_OUT_FILE" 2>/dev/null; then rc=0; else r
 expect_exit 0 "$rc" "...and suggests feature/probe (t-0088)"
 rc=$(run_gate "bash-guard.sh" "git cherry-pick abc123")
 expect_exit 2 "$rc" "bash-guard refuses a committing cherry-pick on a work branch (t-0088)"
+# C11r — Decision t-0089: rebasing onto another branch brings its commits in
+# ungated; rebasing onto main does not trip the t-0089 rule.
+rc=$(run_gate "bash-guard.sh" "git rebase feature/other")
+expect_exit 2 "$rc" "bash-guard refuses git rebase feature/other on a work branch (t-0089)"
+run_gate "bash-guard.sh" "git rebase main" >/dev/null
+if grep -q "Decision t-0089" "$_OUT_FILE" 2>/dev/null; then rc=1; else rc=0; fi
+expect_exit 0 "$rc" "...and git rebase main is not refused by it (t-0089)"
 write_phase_state "commit"
 
 ( cd "$SB" && git checkout -q feature/conformance )

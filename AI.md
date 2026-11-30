@@ -136,5 +136,7 @@ The commit gate, the push gate and the subagent git guard recognise a commit or 
 
 Branch names follow one list in `.claude/hooks/_branch-name-helper.sh` (`feature/`, `fix/`, `hotfix/`, `release/`, `experiment/`, `live-editor-N`): bash-guard refuses creating a branch with any other name and suggests the right one, and the push gate's B1 uses the same list. On a work branch, a merge, cherry-pick or revert that makes its own commit is refused in favour of its `--no-commit` form and a normal, gated commit. An agent session cannot set `auto_mode` on a queue entry; the operator sets it with `queue-cli.sh approve <id> --mode`. Decision t-0088.
 
+On a work branch bash-guard also refuses `git pull` and `git rebase` from anything but main, `git am`, `git update-ref` on a branch ref, and moving the branch (`reset`, `checkout -B`, `switch -C`, `branch -f`) to a commit it does not already contain — each would put commits from elsewhere on it unchecked. Session registry records carry the process start time, so a reused PID no longer keeps a dead session's record alive. Decision t-0089.
+
 ## Versioning
 Template versions use CalVer git tags (e.g., `v2026.02.1`). Tags are auto-created on merge to `main` when Repo OS files change (`.github/workflows/auto-version-tag.yml`). See GitHub Releases for changelog.

@@ -97,14 +97,12 @@ The operator closed three gaps found after t-0086 and t-0087.
   merge-on-main rules.
 - **The runner's own branches:** branches the runner creates from its own shell
   (`branch-manager.sh`) are not checked at creation, only by B1 at push.
-- **Commits still made without a gate:**
-  - merging `main` (its content was gated on main);
-  - `git pull`;
-  - `git rebase`;
-  - `git am`.
-- **Moving a branch without a commit:** `git reset --hard <other>`, `git checkout -B <work> <other>`,
-  `git branch -f`, `git update-ref` and `git commit-tree` put other commits on a branch with no
-  commit gate. They are not refused: `reset --hard` has ordinary uses.
+- **Commits still made without a gate:** merging `main` (its content was gated on main). Since
+  Decision t-0089, `git pull` and `git rebase` from anything but main, `git am`, `git update-ref`
+  on a branch ref, and moving the branch (`reset`, `checkout -B`, `switch -C`, `branch -f`) to a
+  commit it does not already contain are refused on a work branch.
+- **Still not refused:** `git commit-tree`, and `reset --hard` to a commit already on the branch
+  (that only drops the branch's own work).
 - **Creation forms not parsed:** `git branch <name> <start>`, `git branch -c`, and
   `git worktree add <path>` without `-b` (git names the branch after the directory). B1 checks
   them at push.

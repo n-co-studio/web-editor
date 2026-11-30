@@ -249,6 +249,16 @@ _milestone_plan_describe() {
   printf '%s' "$out"
 }
 
+# Give staged file $2 the mode of live file $1 before it replaces it (t-0089).
+# A mode that cannot be read leaves the staged file as it is: refusing the
+# whole apply for want of stat would be worse than one file's mode.
+_mp_keep_mode() {
+  local m
+  m=$(_pr_file_mode "$1")
+  [ -n "$m" ] || return 0
+  chmod "$m" "$2" 2>/dev/null
+}
+
 # Apply plan file $2 to project $1. Args: project plan_file dry_run(true|false).
 # Prints one line per change. Returns 0, 1 refused or failed (nothing changed),
 # 3 NAME_TAKEN. Caller holds the queue lock. queue-cli calls it as `... || rc=$?`,
@@ -371,6 +381,11 @@ milestone_plan_apply() {
   reg=$(project_registry_file)
   _PR_NAMES[pos]="$new_name"
   _milestone_plan_set_registry "$pos"
+  if [ -L "$reg" ]; then
+    rm -rf "$stage"
+    echo "ERROR: $reg is a symlink; the registry is written in place only as a regular file (Decision t-0089)" >&2
+    return 1
+  fi
   reg_staged=$(mktemp "$reg.staged.XXXXXX") || { rm -rf "$stage"; echo "ERROR: could not stage the registry" >&2; return 1; }
   _project_registry_write "$reg_staged" || { rm -f "$reg_staged"; rm -rf "$stage"; echo "ERROR: could not stage the registry" >&2; return 1; }
 
@@ -386,7 +401,9 @@ milestone_plan_apply() {
     elif ! cp -p "${targets[j]}" "$backup/$j" \
          || ! printf '%s\t%s\n' "$j" "${targets[j]}" >> "$backup/MANIFEST"; then
       failed="could not back up ${targets[j]}"
-    elif ! mv -f "${staged[j]}" "${targets[j]}"; then
+    elif ! _mp_keep_mode "${targets[j]}" "${staged[j]}" \
+         || ! mv -f "${staged[j]}" "${targets[j]}"; then
+      # The staged file takes the target's mode first (Decision t-0089).
       failed="could not write ${targets[j]}"
     else
       j=$((j + 1)); continue
@@ -396,6 +413,7 @@ milestone_plan_apply() {
   if [ -z "$failed" ]; then
     if ! cp -p "$reg" "$backup/registry" \
        || ! printf 'registry\t%s\n' "$reg" >> "$backup/MANIFEST" \
+       || ! _mp_keep_mode "$reg" "$reg_staged" \
        || ! mv -f "$reg_staged" "$reg"; then
       failed="could not write $reg"
     fi

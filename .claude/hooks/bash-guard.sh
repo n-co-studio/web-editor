@@ -522,6 +522,7 @@ _BG_GIT_CANDIDATE=false
 if [[ "$INPUT" == *git* ]]; then
   case "$INPUT" in
     *checkout*|*switch*|*branch*|*worktree*|*merge*|*cherry-pick*|*revert*) _BG_GIT_CANDIDATE=true ;;
+    *pull*|*rebase*|*reset*|*update-ref*|*' am'*|*'"am'*|*"'am"*) _BG_GIT_CANDIDATE=true ;;   # t-0089
   esac
 fi
 if [ "$_TG_MERGE_BLOCK" = false ] && ! _bg_is_write_candidate "$INPUT" \
@@ -582,6 +583,36 @@ _BG_EOF
     if [ -n "$_BG_BYPASS" ] && [ "$(get_session_type 2>/dev/null || true)" != "taskgroup-merge" ]; then
       log_hook_event "branch-guard" "PreToolUse" "Bash" "block" "$START_MS" "commit_bypass" "cmd:$_BG_BYPASS"
       echo "GATE-RECOVERABLE: git $_BG_BYPASS would add a commit the commit gate never sees (it checks staged changes, and this commits them itself). NEXT: run it with --no-commit$( [ "$_BG_BYPASS" = merge ] && printf ' --no-ff'), then commit the result normally so the gates check it (Decision t-0088). (override: REPO_OS_SKIP_MERGE_GUARD=1)" >&2
+      exit 2
+    fi
+    # Decision t-0089: pull, rebase, am, update-ref, and moving the branch to a
+    # commit it does not already contain, put commits from elsewhere on it.
+    _BG_FOREIGN=""
+    while IFS= read -r _BG_F; do
+      case "$_BG_F" in
+        '') ;;
+        moved)
+          _BG_FOREIGN="moving the branch after switching to another one in the same command"; break ;;
+        'ref '*)
+          _BG_T="${_BG_F#ref }"
+          # A computed target cannot be checked here, so it is refused: name the commit.
+          case "$_BG_T" in *'$'*|*'`'*) _BG_FOREIGN="moving the branch to a computed target ($_BG_T)"; break ;; esac
+          # A path, not a commit (git reset file), moves nothing.
+          git rev-parse -q --verify "${_BG_T}^{commit}" >/dev/null 2>&1 || continue
+          git merge-base --is-ancestor "$_BG_T" HEAD 2>/dev/null && continue
+          _BG_FOREIGN="moving the branch to $_BG_T, which is not already on it"; break ;;
+        *) _BG_FOREIGN="git $_BG_F"; break ;;
+      esac
+    done <<_BG_EOF
+$(git_foreign_commits "$_BG_CMD")
+_BG_EOF
+    if [ -n "$_BG_FOREIGN" ] && [ "${REPO_OS_SKIP_MERGE_GUARD:-0}" = "1" ]; then
+      log_override "branch-guard" "REPO_OS_SKIP_MERGE_GUARD"
+      _BG_FOREIGN=""
+    fi
+    if [ -n "$_BG_FOREIGN" ] && [ "$(get_session_type 2>/dev/null || true)" != "taskgroup-merge" ]; then
+      log_hook_event "branch-guard" "PreToolUse" "Bash" "block" "$START_MS" "foreign_commits" "what:$_BG_FOREIGN"
+      echo "GATE-RECOVERABLE: $_BG_FOREIGN would put commits from elsewhere on this branch without the commit gate seeing them. Bringing in main stays allowed (git pull origin main, git rebase main). NEXT: bring the changes in with git merge --no-commit --no-ff or git cherry-pick -n, then commit normally (Decision t-0089). (override: REPO_OS_SKIP_MERGE_GUARD=1)" >&2
       exit 2
     fi
   fi
